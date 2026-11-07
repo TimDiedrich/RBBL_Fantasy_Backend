@@ -22,7 +22,7 @@ const draftService = {
     /**
      * Start or resume a draft session and set the initial timer
      */
-    async startDraft(leagueId, io) {
+    async startDraft(leagueId, io, { scheduledOnly = false } = {}) {
         const client = await db.connect();
         try {
             await client.query('BEGIN');
@@ -32,7 +32,8 @@ const draftService = {
                 `SELECT dr.*, ls.max_roster_size
                 FROM draft_rooms dr
                 JOIN league_settings ls ON dr.league_id = ls.league_id
-                WHERE dr.league_id = $1`,
+                WHERE dr.league_id = $1
+                FOR UPDATE OF dr`,
             [leagueId]
         );
 
@@ -41,6 +42,23 @@ const draftService = {
         }
 
         const room = roomRes.rows[0];
+
+        if (scheduledOnly) {
+            const scheduledTime = room.scheduled_for ? new Date(room.scheduled_for).getTime() : NaN;
+            if (
+                room.status !== DRAFT_ROOM_STATUSES.SCHEDULED
+                || !Number.isFinite(scheduledTime)
+                || scheduledTime > Date.now()
+            ) {
+                await client.query('COMMIT');
+                return null;
+            }
+        } else if (
+            room.status === DRAFT_ROOM_STATUSES.IN_PROGRESS
+            || room.status === DRAFT_ROOM_STATUSES.COMPLETED
+        ) {
+            throw ApiError.conflict('Draft has already started or completed.');
+        }
 
         // Get draft order
         const orderRes = await client.query(
@@ -62,7 +80,7 @@ const draftService = {
         const firstTeamId = getTeamIdForPick(1, totalTeams, draftOrder);
 
         // Calculate deadline
-        const timePerPickSec = room.time_per_pick_seconds || 90;
+        const timePerPickSec = room.time_per_pick_seconds || 30;
         const pickDeadline = new Date(Date.now() + timePerPickSec * 1000);
 
         // Update room state
@@ -107,6 +125,28 @@ const draftService = {
             throw err;
         } finally {
             client.release();
+        }
+    },
+
+    /**
+     * Start scheduled drafts whose scheduled time has arrived.
+     */
+    async startScheduledDrafts(io) {
+        const dueDrafts = await db.query(
+            `SELECT league_id AS "leagueId"
+            FROM draft_rooms
+            WHERE status = $1
+              AND scheduled_for <= CURRENT_TIMESTAMP
+            ORDER BY scheduled_for ASC`,
+            [DRAFT_ROOM_STATUSES.SCHEDULED]
+        );
+
+        for (const draft of dueDrafts.rows) {
+            try {
+                await this.startDraft(Number(draft.leagueId), io, { scheduledOnly: true });
+            } catch (error) {
+                console.error(`[Draft Scheduler] Failed to start scheduled draft for league ${draft.leagueId}:`, error);
+            }
         }
     },
 
@@ -457,7 +497,7 @@ async function getDraftRoomState(leagueId) {
             currentFantasyTeamId: null,
             currentTeamName: null,
             pickDeadline: null,
-            timePerPickSeconds: 90
+            timePerPickSeconds: 30
         };
 
 

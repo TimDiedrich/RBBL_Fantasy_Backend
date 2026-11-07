@@ -1,5 +1,6 @@
 const cron = require('node-cron');
 const db = require('../config/db');
+const { service: draftService } = require('../services/draftService');
 
 
 async function syncStatsJobsFromFixtures() {
@@ -54,7 +55,19 @@ async function queueScheduleCheckJob() {
 
 
 
-function startCronJobs() {
+function startCronJobs(io) {
+    const checkScheduledDrafts = async () => {
+        try {
+            await draftService.startScheduledDrafts(io);
+        } catch (error) {
+            console.error('[Draft Scheduler] Failed to check scheduled drafts:', error);
+        }
+    };
+
+    // Check immediately on startup to recover drafts whose scheduled time passed while offline.
+    void checkScheduledDrafts();
+    cron.schedule('*/10 * * * * *', checkScheduledDrafts);
+
     // Cron syntax: 'Minute Hour * * *' = At minute 0 past every hour
     // 3:00 am every day
     cron.schedule('0 3 * * *', async () => {

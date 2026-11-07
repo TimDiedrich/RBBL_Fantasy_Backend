@@ -172,6 +172,7 @@ Every client command accepts an optional Socket.IO acknowledgement callback. New
 | `draft:start` | `{ "leagueId": 1 }` | League commissioner | `draft:started` payload; it is also broadcast to the draft room |
 
 IDs must be positive integers. Join the room before starting or observing a draft: `draft:started` and `draft:pick_made` are room broadcasts, not acknowledgements to a socket outside that room.
+Scheduled drafts start automatically within 10 seconds of their scheduled time while the backend is running. Drafts that became due while the backend was offline are checked and started when it starts.
 
 ### Server Events
 

@@ -1,4 +1,4 @@
-const { server } = require('./app');
+const { app, server } = require('./app');
 const { startCronJobs, syncStatsJobsFromFixtures } = require('./jobs/scheduler');
 
 const PORT = process.env.PORT || 3000;
@@ -9,6 +9,6 @@ server.listen(PORT, '0.0.0.0', () => {
 
     // Prevent cron jobs from starting during tests
     if (process.env.NODE_ENV !== 'test') {
-        startCronJobs();
+        startCronJobs(app.get('io'));
     }
 });
