@@ -110,15 +110,21 @@ const draftService = {
         // Broadcast start event & start server timeer
         const startedPayload = {
             leagueId,
-            currentRound: 1,
-            currentPickNumber: 1,
-            currentFantasyTeamId: firstTeamId,
+            serverTime: new Date().toISOString(),
+            round: 1,
+            pickNumber: 1,
+            fantasyTeamId: firstTeamId,
             pickDeadline: pickDeadline.toISOString(),
+            timePerPickSeconds: timePerPickSec,
+            secondsRemaining: timePerPickSec,
             eligibleSportClasses: firstTeamEligibleClasses
         };
-        io.to(`draft_${leagueId}`).emit('draft:started', startedPayload);
 
-        this.setTurnTimer(leagueId, timePerPickSec * 1000, io);
+        if(io) {
+            io.to(`draft_${leagueId}`).emit('draft:started', startedPayload);
+        }
+
+        this.setTurnTimer(leagueId, pickDeadline, io);
         return startedPayload;
         } catch(err) {
             await client.query('ROLLBACK');
@@ -175,11 +181,10 @@ const draftService = {
             if(!isAutoPick) {
                 const teamRes = await client.query(
                     `
-                    SELECT id FROM fantasy_teams
+                    SELECT id, team_name FROM fantasy_teams
                     WHERE league_id = $1 AND user_id = $2`,
                     [leagueId, userId]
                 );
-
                 if (!teamRes.rows.length) {
                     throw ApiError.forbidden('You do not have a team in this league.');
                 }
@@ -190,6 +195,11 @@ const draftService = {
             }
 
             const activeTeamId = room.current_fantasy_team_id;
+            const activeTeamRes = await client.query(
+                `SELECT id, team_name FROM fantasy_teams
+                WHERE league_id = $1 AND id = $2`,
+                [leagueId, activeTeamId]
+            );
 
             // Validate player availability
             const playerRes = await client.query(
@@ -224,7 +234,7 @@ const draftService = {
             );
 
             await client.query(`
-                INSERT INTO rosters( fantasy_team_id, player_id, is_starter)
+                INSERT INTO rosters(fantasy_team_id, player_id, is_starter)
                 VALUES ($1, $2, FALSE)`,
                 [activeTeamId, fantasyPlayerId]
             );
@@ -272,8 +282,11 @@ const draftService = {
                         round: room.current_round,
                         pickNumber: room.current_pick_number,
                         fantasyTeamId: activeTeamId,
+                        fantasyTeamName: activeTeamRes.rows[0].team_name,
                         fantasyPlayerId: fantasyPlayerId,
                         playerName: player.player_name,
+                        sportClass: parseFloat(player.sport_class),
+                        bonus: parseFloat(player.bonus),
                         isAutoPick
                     }, 
                     status: 'COMPLETED'
@@ -294,7 +307,7 @@ const draftService = {
             const nextRound = Math.ceil(nextPickNumber / totalTeams);
             const nextTeamId = getTeamIdForPick(nextPickNumber, totalTeams, draftOrder);
 
-            const timePerPickSec = room.time_per_pick_seconds || 90;
+            const timePerPickSec = room.time_per_pick_seconds || 30;
             const nextDeadline = new Date(Date.now() + timePerPickSec * 1000);
 
             // Update draft room for next turn
@@ -318,15 +331,21 @@ const draftService = {
                     round: room.current_round,
                     pickNumber: room.current_pick_number,
                     fantasyTeamId: activeTeamId,
+                    fantasyTeamName: activeTeamRes.rows[0].team_name,
                     fantasyPlayerId: fantasyPlayerId,
                     playerName: player.player_name,
+                    sportClass: parseFloat(player.sport_class),
+                    bonus: parseFloat(player.bonus),
                     isAutoPick
                 },
                 nextTurn: {
                     round: nextRound,
                     pickNumber: nextPickNumber,
+                    serverTime: new Date().toISOString(),
                     fantasyTeamId: nextTeamId,
                     pickDeadline: nextDeadline.toISOString(),
+                    timePerPickSeconds: timePerPickSec,
+                    secondsRemaining: timePerPickSec,
                     eligibleSportClasses: nextTeamEligibleClasses
                 }
             };
@@ -334,8 +353,8 @@ const draftService = {
             // Broadcast pick details and schedule next turn timer
             if (io) {
                 io.to(`draft_${leagueId}`).emit('draft:pick_made', pickPayload);
-                this.setTurnTimer(leagueId, timePerPickSec * 1000, io);
             }
+            this.setTurnTimer(leagueId, nextDeadline, io);
 
             return pickPayload;
 
@@ -350,17 +369,18 @@ const draftService = {
     /**
      * Set active turn timer in server memory
      */
-    setTurnTimer(leagueId, durationMs, io) {
+    setTurnTimer(leagueId, dealine, io) {
         this.clearTurnTimer(leagueId);
 
-        activeTimers[leagueId] = setTimeout( async() => {
-            console.log(`[Draft Timer] Timeout reached for league ${leagueId}. Executing auto-pick...`);
+        const delay = Math.max(0, new Date(dealine).getTime() - Date.now());
+        activeTimers[leagueId] = setTimeout(async () => {
+            console.log(`[Draft Timer] Deadline for league ${leagueId}. Triggering auto-pick...`);
             try {
                 await this.executeAutoPick(leagueId, io);
             } catch (err) {
-                console.error(`[Draft Timer Error] Auto pick failed for league ${leagueId}:`, err);
+                console.error(`[Draft Timer Error] Failed to auto-pick for league ${leagueId}:`, err.message);
             }
-        }, durationMs);
+        }, delay);
     },
 
     /**
@@ -374,8 +394,7 @@ const draftService = {
     },
 
     /**
-     * Automatically picks highest priority player form queue OR top available overall player
-     * TODO random player chosen.
+     * Automatically picks a random player from queue
      */
     async executeAutoPick(leagueId, io) {
         const client = await db.connect();
@@ -409,37 +428,6 @@ const draftService = {
                      ORDER BY RANDOM() LIMIT 1`,
                     [leagueId]
                 );
-                // TODO
-                const topPlayerResAlt = await client.query(
-                    `
-                    WITH current_roster AS (
-                        SELECT fp.sport_class
-                        FROM rosters r
-                        JOIN fantasy_players fp ON r.player_id = fp.id
-                        WHERE r.fantasy_team_id = $1
-                    ),
-                    roster_counts AS (
-                        SELECT
-                            COUNT(*) FILTER (WHERE sport_class IN (4.0, 4.5)) AS tier_high,
-                            COUNT(*) FILTER (WHERE sport_class IN (3.0, 3.5)) AS tier_mid_high,
-                            COUNT(*) FILTER (WHERE sport_class IN (2.0, 2.5)) AS tier_mid_low,
-                            COUNT(*) FILTER (WHERE sport_class <= 1.5)        AS tier_low
-                        FROM current_roster
-                    )
-                    SELECT fp.id
-                    FROM fantasy_players fp, roster_counts rc
-                    WHERE fp.league_id = $2
-                      AND fp.is_drafted = FALSE
-                      AND fp.is_active = TRUE
-                      AND (
-                          (fp.sport_class IN (4.0, 4.5) AND rc.tier_high < 4) OR
-                          (fp.sport_class IN (3.0, 3.5) AND rc.tier_mid_high < 4) OR
-                          (fp.sport_class IN (2.0, 2.5) AND rc.tier_mid_low < 2) OR 
-                          (fp.sport_class <= 1.5        AND rc.tier_low < 3)
-                    )
-                    ORDER BY RANDOM() LIMIT 1`, 
-                    [activeTeamId, leagueId]
-                )
 
                 if (!topPlayerRes.rows.length) {
                     console.error(`[Draft Error] No available players left to auto-pick in league ${leagueId}`);
@@ -455,6 +443,8 @@ const draftService = {
                 isAutoPick: true,
                 io
             });
+        } catch (err) {
+            console.error(`[Draft AutoPick Error] Failed for league ${leagueId}:`, err.message);
         } finally {
             client.release();
         }
@@ -468,42 +458,75 @@ const draftService = {
  * 1. Current turn / draft status
  * 2. Available (undrafted) players
  */
-async function getDraftRoomState(leagueId) {
+async function getDraftRoomState(leagueId, io) {
+    const client = await db.connect();
     try {
-        const draftQuery = `
-        SELECT 
-            dr.league_id AS leagueId,
-            dr.status AS status,
-            dr.scheduled_for AS "scheduledFor",
-            dr.current_round AS currentRound,
-            dr.current_pick_number AS currentPickNumber,
-            dr.current_fantasy_team_id AS currentFantasyTeamId,
-            dr.pick_deadline AS pickDeadline,
-            dr.time_per_pick_seconds AS timePerPickSeconds,
-            t.team_name AS currentTeamName
-        FROM draft_rooms dr
-        LEFT JOIN fantasy_teams t ON dr.current_fantasy_team_id = t.id
-        WHERE dr.league_id = $1;
-        `;
+        let roomRes;
+        let draftInfo;
 
-        const draftResult = await db.query(draftQuery, [leagueId]);
+        while (true) {
+            const draftQuery = `
+                SELECT 
+                    dr.league_id AS "leagueId",
+                    dr.status AS "status",
+                    dr.scheduled_for AS "scheduledFor",
+                    dr.current_round AS "currentRound",
+                    dr.current_pick_number AS "currentPickNumber",
+                    dr.current_fantasy_team_id AS "currentFantasyTeamId",
+                    dr.pick_deadline AS "pickDeadline",
+                    dr.time_per_pick_seconds AS "timePerPickSeconds",
+                    t.team_name AS "currentTeamName"
+                FROM draft_rooms dr
+                LEFT JOIN fantasy_teams t ON dr.current_fantasy_team_id = t.id
+                WHERE dr.league_id = $1;
+                `;
 
-        // Default draft room metadata if no active draft room exists yet
-        let draftInfo = {
-            status: DRAFT_ROOM_STATUSES.NOT_STARTED,
-            scheduledFor: null,
-            currentRound: 1,
-            currentPickNumber: 1,
-            currentFantasyTeamId: null,
-            currentTeamName: null,
-            pickDeadline: null,
-            timePerPickSeconds: 30
-        };
+            roomRes = await client.query(draftQuery, [leagueId]);
+            draftInfo = roomRes.rows[0];
 
+            if (!draftInfo || draftInfo.status !== DRAFT_ROOM_STATUSES.IN_PROGRESS || !draftInfo.pickDeadline) {
+                break;
+            }
 
-        // Override default if record exists in database
-        if (draftResult.rows.length > 0) {
-            draftInfo = draftResult.rows[0];
+            const deadlineTime = new Date(draftInfo.pickDeadline).getTime();
+            const now = Date.now();
+
+            if (deadlineTime <= now) {
+                console.log(`[Draft Recovery] Expired turn detected during room state fetch for league ${leagueId}. Auto-picking...`);
+                // Release client temporarily or run process/autoPick using client? 
+                // Since executeAutoPick creates its own connection, we can call it directly:
+                await draftService.executeAutoPick(leagueId, io);
+                continue; // Re-fetch room state for the new turn
+            }
+            break;
+        }
+
+        if (!draftInfo) {
+            draftInfo = {
+                status: DRAFT_ROOM_STATUSES.NOT_STARTED,
+                scheduledFor: null,
+                currentRound: 1,
+                currentPickNumber: 1,
+                currentFantasyTeamId: null,
+                currentTeamName: null,
+                pickDeadline: null,
+                timePerPickSeconds: 30,
+                max_roster_size: 10
+            };
+        }
+
+        // Ensure server-side timer is active if in progress
+        if (draftInfo.status === DRAFT_ROOM_STATUSES.IN_PROGRESS && draftInfo.pickDeadline && !activeTimers[leagueId]) {
+            draftService.setTurnTimer(leagueId, draftInfo.pickDeadline, io);
+        }
+
+        let eligibleClasses = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5];
+        if (draftInfo.status === DRAFT_ROOM_STATUSES.IN_PROGRESS && draftInfo.currentFantasyTeamId) {
+            eligibleClasses = await getEligibleClassesForTeam(
+                client,
+                draftInfo.currentFantasyTeamId,
+                draftInfo.max_roster_size || 10 // Default max roster size; could be fetched from league settings if needed
+            );
         }
 
         const playersQuery = `
@@ -528,19 +551,41 @@ async function getDraftRoomState(leagueId) {
 
         const playersResult = await db.query(playersQuery, [leagueId]);
 
+        let secondsRemaining = 30;
+        const timePerPickSec = draftInfo.timePerPickSeconds || 30;
+
+        // Self-heal missing deadline if draft is active
+        if (draftInfo.status === DRAFT_ROOM_STATUSES.IN_PROGRESS) {
+            if (!draftInfo.pickDeadline) {
+                const newDeadline = new Date(Date.now() + timePerPickSec * 1000);
+                await client.query(
+                    `UPDATE draft_rooms SET pick_deadline = $1 WHERE league_id = $2`,
+                    [newDeadline, leagueId]
+                );
+                draftInfo.pickDeadline = newDeadline;
+                secondsRemaining = timePerPickSec;
+                console.log(`[Draft Recovery] Self-healed missing pick_deadline for league ${leagueId}`);
+            } else {
+                const deadlineTime = new Date(draftInfo.pickDeadline).getTime();
+                secondsRemaining = Math.max(0, Math.floor((deadlineTime - Date.now()) / 1000));
+                if (secondsRemaining > timePerPickSec) secondsRemaining = timePerPickSec;
+            }
+        }
+
         return {
             leagueId: Number(leagueId),
+            serverTime: new Date().toISOString(),
             status: draftInfo.status,
             scheduledFor: draftInfo.scheduledFor,
             currentTurn: {
                 round: draftInfo.currentRound,
                 pickNumber: draftInfo.currentPickNumber,
-                teamId: draftInfo.currentFantasyTeamId ? String(draftInfo.currentFantasyTeamId) : null,
+                fantasyTeamId: draftInfo.currentFantasyTeamId ? Number(draftInfo.currentFantasyTeamId) : null,
                 teamName: draftInfo.currentTeamName,
-                pickDeadline: draftInfo.pickDeadline ? draftInfo.pickDeadline.toISOString() : null,
-                timePerPickSeconds: draftInfo.timePerPickSeconds,
-                // Classes eligible for current turn if restricted by system
-                eligibleSportClasses: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5] 
+                pickDeadline: draftInfo.pickDeadline ? new Date(draftInfo.pickDeadline).toISOString() : null,
+                timePerPickSeconds: timePerPickSec,
+                secondsRemaining: secondsRemaining,
+                eligibleSportClasses: eligibleClasses
             },
             availablePlayers: playersResult.rows.map(player => ({
                 id: String(player.id),
@@ -552,8 +597,10 @@ async function getDraftRoomState(leagueId) {
             }))
         };
     } catch (error) {
-        console.error(`[DraftService] Failed to fetch room state for league ${leagueId}`);
+        console.error(`[DraftService] Failed to fetch room state for league ${leagueId}`, error);
         throw error;
+    } finally {
+        client.release();
     }
 }
 
@@ -644,6 +691,7 @@ async function getEligibleClassesForTeam(client, fantasyTeamId, maxRosterSize = 
     return eligibleClasses;
 }
 
+
 /**
  * Socket.io Event Handler Regstraton
  * Export this function directly satisfies server.js -> draftService(io, socket)
@@ -654,7 +702,9 @@ module.exports = function handleDraftSockets(io, socket) {
             const leagueId = requirePositiveInteger(payload?.leagueId, 'leagueId');
 
             await requireLeagueMember(leagueId, socket.user.userId);
-            const roomState = await getDraftRoomState(leagueId);
+
+
+            const roomState = await getDraftRoomState(leagueId, io);
 
             await socket.join(`draft_${leagueId}`);
             console.log(`User ${socket.user.userId} joined room draft_${leagueId}`);
@@ -764,7 +814,7 @@ const generateDraftOrder = async (dbClient, leagueId, scheduledFor, randomize = 
                 updated_at = CURRENT_TIMESTAMP;
     `;
 
-    const { rows } = await dbClient.query(set_draft_room_scheduled_query, [
+    await dbClient.query(set_draft_room_scheduled_query, [
         leagueId,
         DRAFT_ROOM_STATUSES.SCHEDULED,
         scheduledFor
@@ -778,13 +828,8 @@ const generateDraftOrder = async (dbClient, leagueId, scheduledFor, randomize = 
 
     const { rows: insertedOrder } = await dbClient.query(insertQuery, queryParams);
 
-    
-
     return insertedOrder;
 };
-//module.exports = { generateDraftOrder, draftService};
-
-//module.exports.service = draftService;
 
 module.exports.generateDraftOrder = generateDraftOrder;
 module.exports.service = draftService;

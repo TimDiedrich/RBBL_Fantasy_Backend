@@ -120,8 +120,8 @@ CREATE TABLE IF NOT EXISTS draft_rooms (
     current_fantasy_team_id INT REFERENCES fantasy_teams(id) ON DELETE SET NULL,
     
     -- Server-Authoritative Timer
-    time_per_pick_seconds INT DEFAULT 90,
-    pick_deadline TIMESTAMP WITH TIME ZONE, -- calculated: NOW() + interval '90 seconds'
+    time_per_pick_seconds INT DEFAULT 30,
+    pick_deadline TIMESTAMP WITH TIME ZONE, -- calculated: NOW() + interval '30 seconds'
     
     -- Timestamps
 	scheduled_for TIMESTAMP WITH TIME ZONE,
