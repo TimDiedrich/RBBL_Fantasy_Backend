@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { getDraftOrder } = require('../controllers/draftController');
+const { getDraftOrder, getDraftPickList } = require('../controllers/draftController');
 const authenticateToken = require('../middlewares/authenticate');
 
 /**
@@ -27,5 +27,8 @@ const authenticateToken = require('../middlewares/authenticate');
  *             schema: { $ref: '#/components/schemas/ApiErrorResponse' }
  */
 router.get('/:leagueId/draft-order', authenticateToken, getDraftOrder);
+
+
+router.get('/:leagueId/draft-pick-list', authenticateToken, getDraftPickList);
 
 module.exports = router;
