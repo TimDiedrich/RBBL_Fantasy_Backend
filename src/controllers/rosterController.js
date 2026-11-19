@@ -201,9 +201,66 @@ const saveRoster = asyncHandler(async(req, res) => {
     }
 });
 
+const getWeeklyLineup = asyncHandler(async (req, res) => {
+    const userId = req.user?.id;
+    if (!userId) {
+        throw ApiError.unauthorized('User ID is required.');
+    }
+
+    const teamIdNum = parseInt(req.params.teamId, 10);
+    if (isNaN(teamIdNum)) {
+        throw ApiError.badRequest('Valid team ID is required.');
+    }
+
+    const week = parseInt(req.query.week, 10);
+    if (isNaN(week)) {
+        throw ApiError.badRequest('Valid week number is required.');
+    }
+
+    await requireTeamLeagueMember(teamIdNum, userId);
+
+    const weekCheck = await db.query(`
+        SELECT id FROM game_weeks
+        WHERE week_number = $1;
+    `, [week]);
+
+    if (weekCheck.rows.length === 0) {
+        throw ApiError.notFound('Game week not found.');
+    }
+
+    const gameWeekId = weekCheck.rows[0].id;
+
+    const getQuery = `
+        SELECT 
+            p.id AS id,
+            p.league_id AS league_id,
+            p.original_player_id AS original_player_id,
+            p.shirt_number AS shirt_number,
+            p.player_name AS player_name,
+            p.image_url AS image_url,
+            p.dob AS dob,
+            p.nationality AS nationality,
+            p.position AS position,
+            p.sport_class AS sport_class,
+            p.gender AS gender,
+            p.bonus AS bonus,
+            p.team_id AS real_team_id,
+            wl.is_starter AS is_starter,
+            wl.id as roster_id
+        FROM weekly_lineups wl
+        JOIN fantasy_players p ON wl.player_id = p.id
+        WHERE wl.fantasy_team_id = $1 AND wl.game_week_id = $2
+        ORDER BY wl.is_starter DESC, p.player_name ASC;
+    `;
+
+    const { rows } = await db.query(getQuery, [teamIdNum, gameWeekId]);
+    return sendData(res, 200, rows);
+});
+
 module.exports = {
     addToRoster,
     getFantasyTeamRoster,
     saveRoster,
+    getWeeklyLineup,
 
 }

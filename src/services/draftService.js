@@ -274,6 +274,10 @@ const draftService = {
                     [LEAGUE_DRAFT_STATUSES.POSTDRAFT, leagueId]
                 );
 
+                await setUpWeeklyLineup(client, leagueId);
+
+                await generateLeagueSchedule(client, leagueId);
+
                 await client.query('COMMIT');
 
                 const payload = {
@@ -691,6 +695,85 @@ async function getEligibleClassesForTeam(client, fantasyTeamId, maxRosterSize = 
     return eligibleClasses;
 }
 
+async function setUpWeeklyLineup(client, leagueId) {
+
+    const result = await client.query(
+        `
+        INSERT INTO weekly_lineups (fantasy_team_id, player_id, game_week_id, is_starter)
+        SELECT r.fantasy_team_id, r.player_id, gw.id, r.is_starter
+        FROM rosters r
+        JOIN fantasy_teams ft ON ft.id = r.fantasy_team_id
+        CROSS JOIN game_weeks gw
+        WHERE ft.league_id = $1
+          AND gw.end_date > CURRENT_TIMESTAMP
+          AND gw.is_bye_week = FALSE
+        ON CONFLICT (fantasy_team_id, player_id, game_week_id) DO NOTHING
+        `,
+        [leagueId]
+    );
+    return { created: result.rowCount };
+}
+
+
+/**
+ * 
+ * @param {*} client 
+ * @param {*} leagueId 
+ * @returns 
+ */
+async function generateLeagueSchedule(client, leagueId) {
+    // Idempotency: don't generate twice
+    const existing = await client.query(
+        `SELECT 1 FROM matchups WHERE league_id = $1 LIMIT 1`,
+        [leagueId]
+    );
+    if (existing.rows.length > 0) {
+        return { created: 0 } // TODO format properly
+    };
+
+    const teamsRes = await client.query(
+        `SELECT id FROM fantasy_teams WHERE league_id = $1 ORDER BY id`,
+        [leagueId]
+    );
+    const teamIds = shuffle(teamsRes.rows.map(r => r.id));
+    if (teamIds.length < 2) {
+        throw new ApiError.badRequest('At least 2 teams are required to generate a schedule.');
+    }
+
+    // ASSUMPTION: game_weeks has start_date; "remaining" = hasn't started yet
+    const weeksRes = await client.query(
+        `SELECT id FROM game_weeks
+         WHERE start_date > CURRENT_TIMESTAMP
+         ORDER BY start_date`
+    );
+    const weekIds = weeksRes.rows.map(r => r.id);
+    if (weekIds.length === 0) {
+        throw new ApiError.badRequest('No remaining game weeks to schedule');
+    }
+
+    const rounds = buildRoundRobin(teamIds);
+    const weekCol = [], homeCol = [], awayCol = [];
+
+    weekIds.forEach((weekId, i) => {
+        const round = rounds[i % rounds.length];
+        // On each repeat of the full cycle, swap home/away
+        const flip = Math.floor(i / rounds.length) % 2 === 1;
+        for (const [a, b] of round) {
+            weekCol.push(weekId);
+            homeCol.push(flip ? b : a);
+            awayCol.push(flip ? a : b);
+        }
+    });
+
+    await client.query(
+        `INSERT INTO matchups (league_id, game_week_id, home_team_id, away_team_id)
+         SELECT $1, w, h, a
+         FROM unnest($2::int[], $3::int[], $4::int[]) AS t(w, h, a)`,
+        [leagueId, weekCol, homeCol, awayCol]
+    );
+
+    return { created: weekCol.length }; // TODO format properly
+}
 
 /**
  * Socket.io Event Handler Regstraton
@@ -830,6 +913,37 @@ const generateDraftOrder = async (dbClient, leagueId, scheduledFor, randomize = 
 
     return insertedOrder;
 };
+
+function shuffle(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+// Circle method: returns an array of rounds, each a list of [teamA, teamB]
+function buildRoundRobin(teamIds) {
+    const teams = [...teamIds];
+    if (teams.length % 2 === 1) teams.push(null); // null = bye
+    const n = teams.length;
+    const rounds = [];
+
+    for (let r = 0; r < n - 1; r++) {
+        const round = [];
+        for (let i = 0; i < n / 2; i++) {
+            const a = teams[i];
+            const b = teams[n - 1 - i];
+            if (a !== null && b !== null) {
+                round.push(r % 2 === 0 ? [a, b] : [b, a]); // vary home/away
+            }
+        }
+        rounds.push(round);
+        teams.splice(1, 0, teams.pop()); // keep teams[0] fixed, rotate the rest
+    }
+    return rounds;
+}
 
 module.exports.generateDraftOrder = generateDraftOrder;
 module.exports.service = draftService;

@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { getFantasyTeamRoster, addToRoster, saveRoster } = require('../controllers/rosterController');
+const { getFantasyTeamRoster, addToRoster, saveRoster, getWeeklyLineup } = require('../controllers/rosterController');
 
 const authenticateToken = require('../middlewares/authenticate'); // needed should probably be able to see other peoples rosters in the same league
 
@@ -98,5 +98,7 @@ router.get('/:teamId/roster', authenticateToken, getFantasyTeamRoster);
 router.post('/:teamId/roster', authenticateToken, addToRoster);
 
 router.put('/:teamId/roster', authenticateToken, saveRoster);
+
+router.get('/:teamId/weekly-lineup', authenticateToken, getWeeklyLineup);
 
 module.exports = router;

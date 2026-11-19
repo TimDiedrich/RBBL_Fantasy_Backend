@@ -14,12 +14,14 @@ const playerRoutes = require('./routes/playerRoutes');
 const userRoutes = require('./routes/userRoutes');
 const fantasyLeagueRoutes = require('./routes/fantasyLeagueRoutes');
 const fantasyTeamRoutes = require('./routes/fantasyTeamRoutes');
+const fantasyGamesRoutes = require('./routes/fantasyGamesRoutes');
 const standingsRoutes = require('./routes/standingsRoutes');
 const rosterRoutes = require('./routes/rosterRoutes');
 const realGamesRoutes = require('./routes/realGamesRoutes');
 const leagueAdminSettingsRoutes = require('./routes/leagueAdminSettingsRoutes');
 const draftRoutes = require('./routes/draftRoutes');
 const healthRoutes = require('./routes/healthRoutes');
+const seasonRoutes = require('./routes/seasonRoutes');
 
 const draftService = require('./services/draftService');
 
@@ -106,7 +108,9 @@ apiRouter.use('/fantasy-leagues/:leagueId/players', playerRoutes);
 apiRouter.use('/fantasy-teams', fantasyTeamRoutes);
 apiRouter.use('/fantasy-teams', rosterRoutes);
 apiRouter.use('/real-games', realGamesRoutes);
+apiRouter.use('/fantasy-games', fantasyGamesRoutes);
 apiRouter.use('/health', healthRoutes);
+apiRouter.use('/seasons', seasonRoutes);
 
 app.get('/api/v1/openapi.json', (req, res) => res.json(swaggerSpec));
 app.use('/api/v1/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));

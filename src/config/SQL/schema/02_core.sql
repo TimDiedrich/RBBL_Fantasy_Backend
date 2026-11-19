@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS game_weeks (
 	week_number INT NOT NULL,
 	start_date TIMESTAMPTZ NOT NULL,
 	end_date TIMESTAMPTZ NOT NULL,
-	is_bye_week BOOLEAN DEFAULT FALSE
+	season INT NOT NULL, -- always the starting year, e.g. 2026 for the 26/27 season
+	is_bye_week BOOLEAN DEFAULT FALSE,
+	UNIQUE (season, week_number)
 );
 
 CREATE TABLE IF NOT EXISTS player_game_stats (
